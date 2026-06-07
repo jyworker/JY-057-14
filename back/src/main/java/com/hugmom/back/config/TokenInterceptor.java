@@ -4,6 +4,8 @@ import com.alibaba.fastjson2.JSON;
 import com.hugmom.back.common.JwtUtil;
 import com.hugmom.back.common.Result;
 import com.hugmom.back.common.ResultCode;
+import com.hugmom.back.service.DeviceService;
+import com.hugmom.back.service.TokenBlacklistService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -26,32 +28,51 @@ public class TokenInterceptor implements HandlerInterceptor {
     @Autowired
     private JwtUtil jwtUtil;
 
+    @Autowired
+    private TokenBlacklistService tokenBlacklistService;
+
+    @Autowired
+    private DeviceService deviceService;
+
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
         System.out.println("正在进行请求头检验");
-        // 获取请求头中的 Token
         String authHeader = request.getHeader("Authorization");
 
-        // 如果没有 Token，返回未授权
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
             responseUnauthorized(response, "请先登录");
             return false;
         }
 
-        // 提取 Token
         String token = authHeader.substring(7);
 
-        // 验证 Token
         if (!jwtUtil.validateToken(token)) {
             responseUnauthorized(response, "Token无效或已过期，请重新登录");
             return false;
         }
 
-        // 从 Token 中提取用户ID，存入请求属性
-        String userId = jwtUtil.getUserIdFromToken(token);
-        request.setAttribute("userId", userId);
+        String tokenId = jwtUtil.getTokenIdFromToken(token);
+        if (tokenId != null && tokenBlacklistService.isBlacklisted(tokenId)) {
+            responseUnauthorized(response, "Token已被吊销，请重新登录");
+            return false;
+        }
 
-        log.debug("Token验证通过: userId={}", userId);
+        String userId = jwtUtil.getUserIdFromToken(token);
+        String deviceId = jwtUtil.getDeviceIdFromToken(token);
+
+        request.setAttribute("userId", userId);
+        request.setAttribute("deviceId", deviceId);
+        request.setAttribute("tokenId", tokenId);
+
+        if (deviceId != null) {
+            try {
+                deviceService.updateDeviceLastActive(deviceId);
+            } catch (Exception e) {
+                log.warn("更新设备活跃时间失败: {}", e.getMessage());
+            }
+        }
+
+        log.debug("Token验证通过: userId={}, deviceId={}", userId, deviceId);
         return true;
     }
 
